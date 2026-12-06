@@ -113,3 +113,43 @@ it.effect("does not present a cached catalog as account entitlements when discov
     assert.strictEqual(error._tag, "ChatGptCatalogError");
   }),
 );
+
+it.effect("preserves full model metadata via onCatalog for unbundled Codex fallback", () =>
+  Effect.gen(function* () {
+    const captured: Array<ReadonlyArray<Readonly<Record<string, unknown>>>> = [];
+    const http = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            models: [
+              {
+                slug: "gpt-6.2-sol",
+                display_name: "GPT-6.2 Sol",
+                visibility: "list",
+                context_window: 500_000,
+                effective_context_window_percent: 95,
+                tool_mode: "code_mode_only",
+                supports_search_tool: true,
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    const models = yield* chatGptModels("account-a", [], {
+      onCatalog: (catalog) =>
+        Effect.sync(() => {
+          captured.push(catalog.models);
+        }),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+    assert.deepEqual(
+      models.map((model) => model.slug),
+      ["gpt-6.2-sol"],
+    );
+    assert.strictEqual(captured.length, 1);
+    assert.strictEqual(captured[0]?.[0]?.context_window, 500_000);
+    assert.strictEqual(captured[0]?.[0]?.tool_mode, "code_mode_only");
+    assert.strictEqual(captured[0]?.[0]?.supports_search_tool, true);
+  }),
+);

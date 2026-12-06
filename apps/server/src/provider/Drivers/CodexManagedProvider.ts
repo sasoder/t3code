@@ -124,7 +124,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       label: "ChatGPT",
       ...(saved.value.email?.trim() ? { email: saved.value.email.trim() } : {}),
     };
-    return yield* runtime.auth.controller.withAccess!(runtime.resolve).pipe(
+    return yield* runtime.auth.controller.withAccess!(runtime.resolveForProbe).pipe(
       Effect.flatMap((effective) =>
         Effect.gen(function* () {
           const draft = yield* checkCodexProviderStatus(
@@ -145,9 +145,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               operation: "models",
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
-          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
-          );
+          const models = yield* chatGptModels(credentials.accessToken, draft.models, {
+            onCatalog: (catalog) => runtime.saveModelCatalog(effective.revision, catalog),
+          }).pipe(Effect.provideService(HttpClient.HttpClient, http));
           return { ...draft, models };
         }),
       ),
@@ -240,6 +240,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     Effect.forkScoped,
   );
   const resolveRuntime = runtime.auth.controller.withAccess!(runtime.resolve);
+  const resolveProbeRuntime = runtime.auth.controller.withAccess!(runtime.resolveForProbe);
   // Launch settings bind the refresh command to the signed-in profile. The registry
   // already wraps openSession in withAccess, so resolve without re-entering it.
   const orchestrationAdapter = yield* createCodexAdapterV2(input, {
@@ -303,7 +304,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     auth: runtime.auth.controller,
     snapshotForCwd: (cwd: string) =>
       enabled
-        ? resolveRuntime.pipe(
+        ? resolveProbeRuntime.pipe(
             Effect.matchEffect({
               // Signed-out snapshots have an empty inventory; a signed-in runtime failure must fail the scan.
               onFailure: (cause) =>

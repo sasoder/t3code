@@ -9,6 +9,15 @@ export class ChatGptCatalogError extends Schema.TaggedError<ChatGptCatalogError>
   { status: Schema.Int },
 ) {}
 
+const RawModelEntry = Schema.Record(Schema.String, Schema.Unknown).check(
+  Schema.makeFilter((entry) => typeof entry.slug === "string" && entry.slug.trim().length > 0),
+);
+
+export const RawModelCatalog = Schema.Struct({
+  models: Schema.Array(RawModelEntry),
+});
+export type RawModelCatalog = typeof RawModelCatalog.Type;
+
 const Catalog = Schema.Struct({
   models: Schema.Array(
     Schema.Struct({
@@ -30,18 +39,38 @@ const Catalog = Schema.Struct({
   ),
 });
 
+const decodeRawModelCatalog = Schema.decodeUnknownEffect(RawModelCatalog);
+const decodeCatalog = Schema.decodeUnknownEffect(Catalog);
+
+export const fetchChatGptModelCatalog = Effect.fn("fetchChatGptModelCatalog")(function* (
+  accessToken: string,
+  options?: { readonly clientVersion?: string | undefined },
+) {
+  const http = yield* HttpClient.HttpClient;
+  let request = HttpClientRequest.get("https://api.openai.com/v1/models").pipe(
+    HttpClientRequest.bearerToken(accessToken),
+  );
+  const clientVersion = options?.clientVersion?.trim();
+  if (clientVersion) {
+    request = HttpClientRequest.setUrlParam(request, "client_version", clientVersion);
+  }
+  const response = yield* http.execute(request);
+  if (response.status !== 200) return yield* new ChatGptCatalogError({ status: response.status });
+  return yield* response.json.pipe(Effect.flatMap(decodeRawModelCatalog));
+}, Effect.timeout("15 seconds"));
+
 export const chatGptModels = Effect.fn("chatGptModels")(function* (
   accessToken: string,
   nativeModels: ReadonlyArray<ServerProviderModel>,
+  options?: {
+    readonly onCatalog?: (catalog: RawModelCatalog) => Effect.Effect<void>;
+  },
 ) {
-  const http = yield* HttpClient.HttpClient;
-  const response = yield* http.execute(
-    HttpClientRequest.get("https://api.openai.com/v1/models").pipe(
-      HttpClientRequest.bearerToken(accessToken),
-    ),
-  );
-  if (response.status !== 200) return yield* new ChatGptCatalogError({ status: response.status });
-  const catalog = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Catalog)));
+  const rawCatalog = yield* fetchChatGptModelCatalog(accessToken);
+  const catalog = yield* decodeCatalog(rawCatalog);
+  if (options?.onCatalog && rawCatalog.models.length > 0) {
+    yield* options.onCatalog(rawCatalog);
+  }
   return catalog.models
     .filter((model) => model.visibility === "list")
     .map((model): ServerProviderModel => {
@@ -71,4 +100,4 @@ export const chatGptModels = Effect.fn("chatGptModels")(function* (
         isCustom: false,
       };
     });
-}, Effect.timeout("15 seconds"));
+});
